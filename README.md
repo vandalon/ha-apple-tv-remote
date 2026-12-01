@@ -143,8 +143,8 @@ goes straight to the Apple TV. The keyboard button toggles it by hand when focus
 ![Settings](images/card-settings.png?v=4)
 
 The cogwheel on the pad: swipe sensitivity, circle speed / acceleration per app (applies to the app on screen, or to all
-apps when none is open), skip seconds, haptics, tile rows, app names, and the app list (show / hide, drag to reorder,
-rename). Changes are written back to the card's config on the dashboard, so they apply to everyone. Admins only.
+apps when none is open), skip seconds, haptics, tile rows, app names, and the app list (show / hide, drag to reorder).
+Changes are written back to the card's config on the dashboard, so they apply to everyone. Admins only.
 
 ![App settings](images/card-settings-apps.png?v=4)
 
