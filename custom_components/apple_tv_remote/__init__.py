@@ -15,7 +15,6 @@ from pathlib import Path
 import voluptuous as vol
 
 from homeassistant.components import websocket_api
-from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -23,6 +22,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
 from .logic import CARD_TOUCH, HOLD_KEYS, TOUCH_AXES, TOUCH_MODES, TOUCH_RING_RANGE, clamp_coord, clamp_virtual, keyboard_sensor, sibling
+from .frontend_serve import async_serve
 from .icons import ICON_DIR, ICON_URL, load_checked, load_index, lookup_icons, refresh_icons, save_checked, stale, store_icons
 from .raw import raw_session
 from .touch import MUTE_HID, KeyHold, TouchSession, companion_api, companion_key, hid_press, replay
@@ -32,6 +32,7 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN = "apple_tv_remote"
 CONFIG_SCHEMA = vol.Schema({DOMAIN: vol.Any(None, dict)}, extra=vol.ALLOW_EXTRA)
 JS_URL = f"/{DOMAIN}/atv-touchpad.js"
+STOCK_URL = f"/{DOMAIN}/stock"
 TOUCH_STOP_WAIT = 2.0   # s a new touch waits for the previous one to let go
 
 
@@ -47,9 +48,16 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    if hass.data.get(DOMAIN):
+    if hass.data.get(DOMAIN):   # registered once per run (also when YADASH bundles it)
         return True
     hass.data[DOMAIN] = True
+    await async_setup_backend(hass)
+    return True
+
+
+async def async_setup_backend(hass: HomeAssistant) -> None:
+    """Websocket commands, icons and the card script. Also called by YADASH's bundle (no config entry); it works with any Apple TV of
+    the core apple_tv integration and does nothing visible without one."""
 
     @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/info", vol.Required("entity_id"): cv.entity_id})
     @callback
@@ -339,6 +347,5 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     websocket_api.async_register_command(hass, ws_info)
     websocket_api.async_register_command(hass, ws_reconnect)
     js = Path(__file__).parent / "frontend" / "atv-touchpad.js"
-    await hass.http.async_register_static_paths([StaticPathConfig(JS_URL, str(js), cache_headers=False), StaticPathConfig(ICON_URL, icon_dir, cache_headers=True)])
-    add_extra_js_url(hass, f"{JS_URL}?v={int(js.stat().st_mtime)}")   # mtime = cache buster, no dashboard resource needed
-    return True
+    await hass.http.async_register_static_paths([StaticPathConfig(ICON_URL, icon_dir, cache_headers=True), StaticPathConfig(STOCK_URL, str(Path(__file__).parent / "frontend" / "stock"), cache_headers=True)])   # the stock tiles: real cached files, not base64 inside the script
+    await async_serve(hass, [(JS_URL, js)])

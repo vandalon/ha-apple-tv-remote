@@ -173,7 +173,7 @@ them at `/apple_tv_remote/icons/...`, so phones never talk to Apple. A weekly ba
 icons, written atomically. Delete the folder to start over; `app_icons: false` turns it off.
 
 **Apple's own apps** aren't in the App Store under their tvOS ids. They're matched by app id (so any Apple TV language
-works) to whole-tile images: this build embeds tvOS-style tiles for them (`STOCK_EMBED` in `atv-touchpad.js`), and files in
+works) to whole-tile images: this build embeds tvOS-style tiles for them (files in `frontend/stock/`, listed in `STOCK_EMBED` in `atv-touchpad.js`, served and cached by the integration), and files in
 `config/www/app-logos/tvos/` (`stock_tiles`) are used where nothing is embedded. File names: `Apple-TV.svg`, `Music.svg`,
 `Photos.svg`, `Apple-Arcade.svg`, `Fitness.svg`, `App-Store.svg`, `Podcasts.svg`, `FaceTime.svg`, `Settings.svg`,
 `Search.svg`, `Apple-Music-Sing.svg`, `Home-Sharing.svg`. `apple_app_icons: true` uses their iPhone App Store icon instead.
@@ -258,6 +258,7 @@ working, and the card shows *Touch scrubbing is not available* when the Companio
 | `volume_repeat_delay` | `400` | ms before the repeat starts |
 | `volume_repeat_ms` | `200` | ms between repeats |
 | `volume_repeat_steps` | `1` | Volume key presses per repeat |
+| `button_rows` | standard rows | Which button sits in which row: a list of rows, each a list of button names (`power back home play vdown vol mute vup switcher`), with `pad` for the touchpad. A button you leave out is not shown. Replaces `volume_row`, `nav_order` and `power_position`. Set it in the cogwheel or the card editor (drag the buttons) ("Button rows"). |
 | `mute_button` | `true` | Mute button in the volume row |
 | `mute_entity` | | What mute acts on: media player, remote, button, script or switch; empty = the Apple TV (volume to 0 and back) |
 | `mute_command` | `mute` | Command sent when `mute_entity` is a remote |
