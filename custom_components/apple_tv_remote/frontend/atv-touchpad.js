@@ -38,7 +38,7 @@
    remote: remote.x                  # optional: the remote entity (found automatically)
    swipe_hold: true                  # swipe sideways and keep the finger down: the arrow key is held until you lift (fast forward / rewind, like holding the ring of the Siri Remote). Not while Seek is on
    hold_swipe: 30                    # swipe and hold: px of sideways movement after which resting the finger starts the hold
-   swipe_hold_ms: 500                # swipe and hold: ms the finger has to rest before the hold starts
+   swipe_hold_ms: 300                # swipe and hold: ms the finger has to rest before the hold starts
    hold_notch: 40                    # swipe and hold: px the finger moves outward / inward for one step faster / slower
    hold_profiles: {}                 # swipe and hold: what a step means per app, app name -> cycle | smooth | step | hold. Built in: TV: cycle, YouTube: smooth, Netflix: step; other apps: hold
    idle_paused_apps: [Netflix]       # apps that report "idle" while a video is paused: the card treats that as paused (play button, scrubbing)
@@ -100,7 +100,7 @@ const cardStyle = c => ["card", "flat", "transparent"].includes(c.style) ? c.sty
 const STYLE_CSS = {
   card: "--rs:var(--remote-surface,var(--secondary-background-color));",
   flat: "border:none !important;box-shadow:none !important;--ha-card-border-width:0px;--rs:var(--remote-surface,var(--secondary-background-color));",
-  transparent: "background:none !important;border:none !important;box-shadow:none !important;--ha-card-border-width:0px;-webkit-backdrop-filter:none;backdrop-filter:none;--rs:var(--remote-surface,rgba(127,127,127,.14));",
+  transparent: "background:none !important;border:none !important;box-shadow:none !important;border-radius:0 !important;--ha-card-border-width:0px;-webkit-backdrop-filter:none;backdrop-filter:none;--rs:var(--remote-surface,rgba(127,127,127,.14));",
 };
 const PALETTE = ["#ef5350", "#ff7043", "#ffa726", "#ffca28", "#9ccc65", "#26a69a", "#26c6da", "#42a5f5", "#5c6bc0", "#7e57c2", "#ab47bc", "#ec407a"];
 const hash = n => { let h = 5381; for (const ch of n) h = ((h << 5) + h + ch.charCodeAt(0)) >>> 0; return h; };
@@ -366,6 +366,31 @@ function rowsEditor(host, layout, def, meta, onChange, st, buzz) {
   };
   draw();
 }
+// A mouse cannot swipe the paged tile strip like a finger: a sideways mouse drag of more than 8 px moves it, and on release it goes to the
+// previous / next page (a drag over 30 px) or back. The click that follows such a drag is swallowed (no app starts). skip(): another gesture owns the strip.
+function mousePages(strip, skip) {
+  strip.addEventListener("pointerdown", e => {
+    if (e.pointerType !== "mouse" || e.button || skip() || !strip.classList.contains("paged")) return;
+    const x0 = e.clientX, sl0 = strip.scrollLeft; let on = false;
+    const starts = () => { const sr = strip.getBoundingClientRect(); return [...strip.querySelectorAll(".pgs")].map(t => t.getBoundingClientRect().left - sr.left + strip.scrollLeft).sort((a, b) => a - b); };
+    const move = ev => {
+      const dx = ev.clientX - x0;
+      if (!on && Math.abs(dx) < 8) return;
+      if (!on) { on = true; strip.style.scrollSnapType = "none"; }
+      ev.preventDefault(); ev.stopPropagation(); strip.scrollLeft = sl0 - dx;
+    };
+    const up = ev => {
+      window.removeEventListener("pointermove", move, true); window.removeEventListener("pointerup", up, true); window.removeEventListener("pointercancel", up, true);
+      if (!on) return;
+      ev.stopPropagation();
+      const dx = ev.clientX - x0, s0 = starts(), s = s0.map(x => x - (s0[0] || 0)), k = s.reduce((m, x, i) => Math.abs(x - sl0) < Math.abs(s[m] - sl0) ? i : m, 0);
+      const n = Math.max(0, Math.min(s.length - 1, k + (dx < -30 ? 1 : dx > 30 ? -1 : 0)));
+      strip.style.scrollSnapType = ""; strip.scrollTo({ left: s[n] || 0, behavior: "smooth" });
+      const eat = c => { c.stopPropagation(); c.preventDefault(); }; window.addEventListener("click", eat, true); setTimeout(() => window.removeEventListener("click", eat, true), 0);
+    };
+    window.addEventListener("pointermove", move, { capture: true, passive: false }); window.addEventListener("pointerup", up, true); window.addEventListener("pointercancel", up, true);
+  });
+}
 class AtvTouchpad extends HTMLElement {
   setConfig(c) {
     if (!c || !c.entity) throw new Error("entity (the Apple TV media player) is required");
@@ -391,10 +416,10 @@ class AtvTouchpad extends HTMLElement {
     if (p === undefined) {
       const byApp = {}, sp = lc(r.circle_speed_apps), ac = lc(r.circle_accel_apps);
       Object.keys(sp).forEach(k => { byApp[k] = { ...(byApp[k] || {}), circle: sp[k] }; }); Object.keys(ac).forEach(k => { byApp[k] = { ...(byApp[k] || {}), accel: ac[k] }; });
-      return { radius: this._radiusOwn(), swipe: r.swipe_sensitivity, circle: r.circle_speed, accel: r.circle_accel, skip: r.skip_seconds, vdelay: r.volume_repeat_delay, vms: r.volume_repeat_ms, vsteps: r.volume_repeat_steps, haptics: r.haptics, rows: r.source_rows, labels: r.app_names, byApp, names: lc(r.source_names), apps: {}, order: [] };
+      return { radius: this._radiusOwn(), swipe: r.swipe_sensitivity, circle: r.circle_speed, accel: r.circle_accel, skip: r.skip_seconds, hold: r.swipe_hold_ms, vdelay: r.volume_repeat_delay, vms: r.volume_repeat_ms, vsteps: r.volume_repeat_steps, haptics: r.haptics, rows: r.source_rows, labels: r.app_names, byApp, names: lc(r.source_names), apps: {}, order: [] };
     }
     const n = { ...r }, set = (k, v, dflt) => { if (v === undefined || v === null || v === dflt) delete n[k]; else n[k] = v; };
-    set("swipe_sensitivity", p.swipe, 1); set("circle_speed", p.circle, 1); set("circle_accel", p.accel); set("skip_seconds", p.skip, 10);
+    set("swipe_sensitivity", p.swipe, 1); set("circle_speed", p.circle, 1); set("circle_accel", p.accel); set("skip_seconds", p.skip, 10); set("swipe_hold_ms", p.hold, 300);
     set("volume_repeat_delay", p.vdelay, 400); set("volume_repeat_ms", p.vms, 200); set("volume_repeat_steps", p.vsteps, 1);
     if (p.vslider !== undefined) n.volume_slider = p.vslider;   // volume slider button instead of volume - / +
     set("haptics", p.haptics, true); set("source_rows", p.rows); if (p.radius !== this._radiusOwn()) {   // per screen size (other phones keep theirs); null = automatic by model
@@ -626,18 +651,25 @@ class AtvTouchpad extends HTMLElement {
   // hd-remote, set while at least one remote card is visible (window.__hdRemotes is shared by the remote cards; a closed, hidden or faded-out pop-up does not count)
   _gearSeen(io) {
     if (io !== undefined) this._gearIo = io;
-    let on = !!this._gearIo && this.isConnected && getComputedStyle(this).visibility !== "hidden";
-    for (let n = this; on && n; n = n.parentNode || n.host) if (n.nodeType === 1 && getComputedStyle(n).opacity === "0") on = false;
+    let on = false;   // only in a pop-up that is open now: its hash is the page's hash (not its fade in / out, which lags behind)
+    if (this.isConnected) for (let n = this; n; n = n.parentNode || n.host) if (n.nodeType === 1 && n.localName === "popup-card") { const h = (n._config || n.config || {}).hash; on = typeof h === "string" && h === location.hash && this._gearUnder(n); break; }
     const s = window.__hdRemotes = window.__hdRemotes || new Set();
     if (on) s.add(this); else s.delete(this);
     if (document.body) document.body.classList.toggle("hd-remote", s.size > 0);
+  }
+  _gearUnder(pop) {   // does the open pop-up's panel cover the gear (bottom right)? A wide screen with the remote in the middle: no, the gear stays
+    const p = pop.shadowRoot && pop.shadowRoot.querySelector(".panel"); if (!p) return true;
+    const q = p.getBoundingClientRect(); if (!(q.width > 0)) return true;
+    const c = document.querySelector(".hd-cog"), cr = c && c.getBoundingClientRect(), m = 8;
+    const g = cr && cr.width ? cr : { left: innerWidth - 60, top: innerHeight - 60, right: innerWidth - 16, bottom: innerHeight - 16 };   // hidden now: its usual place (right 16, bottom 16, 44 px)
+    return q.left < g.right + m && q.right > g.left - m && q.top < g.bottom + m && q.bottom > g.top - m;
   }
   _gearWatch(on) {   // connected: watch the card (on screen + pop-up opened / closed); disconnected: stop and no longer count it
     if (this._gearOff) { this._gearOff(); this._gearOff = null; }
     if (!on || typeof IntersectionObserver !== "function") { this._gearSeen(false); return; }
     const io = new IntersectionObserver((es) => this._gearSeen(es[es.length - 1].isIntersecting)); io.observe(this);
     let t = 0; const ev = () => { this._gearSeen(); clearTimeout(t); t = setTimeout(() => this._gearSeen(), 450); };   // a pop-up fading in or out: once now, once after its animation
-    const evs = ["popup-card-opened", "popup-card-closed", "hashchange"]; evs.forEach((k) => window.addEventListener(k, ev));
+    const evs = ["popup-card-opened", "popup-card-closed", "hashchange", "location-changed", "popstate", "resize"]; evs.forEach((k) => window.addEventListener(k, ev));
     this._gearOff = () => { io.disconnect(); clearTimeout(t); evs.forEach((k) => window.removeEventListener(k, ev)); };
   }
   connectedCallback() { this._poll(false); this._gearWatch(true);
@@ -697,6 +729,7 @@ class AtvTouchpad extends HTMLElement {
           (own ? `<button class="pgen">${esc(app)}: same as the other apps</button>` : "");
       })() +
       row("skip", "Skip buttons", 5, 30, 5, c.skip_seconds, v => v + " s") +
+      row("hold", `<div style="display:flex;align-items:center;gap:2px">Swipe and hold&nbsp;(<ha-icon icon="mdi:rewind" style="--mdc-icon-size:18px;color:inherit;display:inline-flex;position:static;opacity:1;pointer-events:none"></ha-icon><ha-icon icon="mdi:fast-forward" style="--mdc-icon-size:18px;color:inherit;display:inline-flex;position:static;opacity:1;pointer-events:none"></ha-icon>)</div>`, 150, 1500, 50, Number(c.swipe_hold_ms) > 0 ? Number(c.swipe_hold_ms) : 300, v => v + " ms") +
       (c.volume !== false && c.volume_repeat !== false && c.mute_hold !== true ? `<div class="psec">Volume hold</div>` +
         row("vdelay", "Hold before repeating", 150, 1500, 50, Number(c.volume_repeat_delay) || 400, v => v + " ms") +
         row("vms", "Time between repeats", 80, 1000, 10, Number(c.volume_repeat_ms) || 200, v => v + " ms") +
@@ -722,7 +755,7 @@ class AtvTouchpad extends HTMLElement {
     }, this._brSt, () => this._buzz());
     box.querySelectorAll("input[type=range]").forEach(i => i.oninput = () => { const k = i.dataset.pk, q = this._prefs(), app = this._app().toLowerCase();
       if ((k === "circle" || k === "accel") && app) { q.byApp = { ...(q.byApp || {}) }; q.byApp[app] = { ...(q.byApp[app] || {}), [k]: Number(i.value) }; } else q[k] = Number(i.value);
-      this._prefs(q); if (k === "radius") this._corners(); box.querySelector("#pv-" + k).textContent = k === "rows" ? (Number(i.value) ? i.value : "all") : k === "skip" ? i.value + " s" : k === "radius" ? i.value + " px" : k === "vdelay" || k === "vms" ? i.value + " ms" : k === "vsteps" ? i.value : k === "accel" ? Number(i.value).toFixed(1) : "x" + Number(i.value).toFixed(1); });
+      this._prefs(q); if (k === "radius") this._corners(); box.querySelector("#pv-" + k).textContent = k === "rows" ? (Number(i.value) ? i.value : "all") : k === "skip" ? i.value + " s" : k === "radius" ? i.value + " px" : k === "vdelay" || k === "vms" || k === "hold" ? i.value + " ms" : k === "vsteps" ? i.value : k === "accel" ? Number(i.value).toFixed(1) : "x" + Number(i.value).toFixed(1); });
     const ra = box.querySelector('input[data-pk="rauto"]'); if (ra) ra.onchange = () => { const q = this._prefs(); q.radius = ra.checked ? null : this._radius(); this._prefs(q); this._corners(); const top = box.scrollTop; this._prefsOpen(true); box.scrollTop = top; };   // automatic: no slider
     const vsl = box.querySelector('input[data-pk="vslider"]'); if (vsl) vsl.onchange = e => { const q = this._prefs(); q.vslider = e.target.checked; this._prefs(q); const top = box.scrollTop; this._prefsOpen(true); box.scrollTop = top; };   // the button rows below follow the setting
     box.querySelector('input[data-pk="haptics"]').onchange = e => { const q = this._prefs(); q.haptics = e.target.checked; this._prefs(q); };
@@ -943,6 +976,7 @@ button[hidden]{display:none !important}
     if (this._ro) this._ro.disconnect();
     if (window.ResizeObserver) { this._ro = new ResizeObserver(() => { const w = $("ha-card").clientWidth; if (w === this._lw) return; this._lw = w; this._layout(); this._sizePad(); }); this._ro.observe($("ha-card")); }
     this._tilesDrag(this.shadowRoot.querySelector("#src"));
+    mousePages(this.shadowRoot.querySelector("#src"), () => this._panelOn());   // a mouse drags the app pages like a finger swipes them
     this._btn = null; this._applyRows();
     this._refresh();
   }
@@ -1445,13 +1479,13 @@ button[hidden]{display:none !important}
       }
       this._buzz(); showLvl();
     };
-    const armHold = (k, x, y) => { clearTimeout(holdT); hk = k; hx = x; hy = y; holdT = setTimeout(() => { holdT = null; if (id === null) return; startHold(k); }, Number(this._c.swipe_hold_ms) > 0 ? Number(this._c.swipe_hold_ms) : 500); };
+    const armHold = (k, x, y) => { clearTimeout(holdT); hk = k; hx = x; hy = y; holdT = setTimeout(() => { holdT = null; if (id === null) return; startHold(k); }, Number(this._c.swipe_hold_ms) > 0 ? Number(this._c.swipe_hold_ms) : 300); };   // 300 ms rest (500 felt slow, 2026-12-10)
     const endHold = () => { clearTimeout(holdT); holdT = null; if (!held) return false; clearInterval(beat); clearTimeout(stepT); clearTimeout(upT); if (keyDown) holdKey(held, false); held = null; return true; };
     const flash = () => { el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 90); };
     el.addEventListener("pointerdown", e => {
       if (e.target.closest && (e.target.closest(".tg") || e.target.closest("#prefs"))) return;
       id = e.pointerId; x0 = sx = lx = e.clientX; y0 = sy = ly = e.clientY; t0 = Date.now(); moved = 0; ls = 0; sv = 0; cg = null; circ = this._circleOn() ? { x: sx, y: sy, zone: this._onRing(el, sx, sy) } : null; endHold();
-      clearTimeout(ringT); ringT = circ ? setTimeout(() => { ringT = null; if (id !== null && !cg && !held) { clearTimeout(holdT); holdT = null; cg = this._ringStart(el, lx, ly); } }, Number(this._c.ring_hold) > 0 ? Number(this._c.ring_hold) : 350) : null;   // held still: the jog ring
+      clearTimeout(ringT); ringT = circ && circ.zone ? setTimeout(() => { ringT = null; if (id !== null && !cg && !held) { clearTimeout(holdT); holdT = null; cg = this._ringStart(el, lx, ly); } }, Number(this._c.ring_hold) > 0 ? Number(this._c.ring_hold) : 350) : null;   // held still on (or very near) the drawn ring: the jog ring; a hold elsewhere on the pad does not start it (owner 2026-12-10)
       try { el.setPointerCapture(id); } catch (err) {}
       e.preventDefault();
     });
@@ -1486,7 +1520,7 @@ button[hidden]{display:none !important}
         if (circ.on) { clearTimeout(holdT); holdT = null; cg = this._circleStart(circ, el, e.clientX, e.clientY); if (!cg.ring) el.classList.add("scrub"); return; }
         if (Math.abs(circ.turn || 0) >= CIRCLE.hint) return;   // bending: no arrow keys until it is clear whether this becomes a circle
       }
-      if (holdT && Math.hypot(e.clientX - hx, e.clientY - hy) > 8) armHold(hk, e.clientX, e.clientY);   // still moving: the hold starts when the finger rests
+      if (holdT && Math.hypot(e.clientX - hx, e.clientY - hy) > 14) armHold(hk, e.clientX, e.clientY);   // still moving: the hold starts when the finger rests
       const c = this._c, dx = e.clientX - x0, dy = e.clientY - y0;
       moved = Math.max(moved, Math.hypot(e.clientX - sx, e.clientY - sy));
       // acceleration: slow drags step one item at a time, fast swipes repeat quickly

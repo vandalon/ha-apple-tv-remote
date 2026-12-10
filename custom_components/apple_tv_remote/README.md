@@ -282,7 +282,7 @@ working, and the card shows *Touch scrubbing is not available* when the Companio
 | `command_gap` | `140` | ms between pad commands |
 | `swipe_hold` | `true` | Swipe and hold = held arrow key |
 | `hold_swipe` | `30` | px sideways before a rest starts the hold |
-| `swipe_hold_ms` | `500` | ms rest before the hold starts |
+| `swipe_hold_ms` | `300` | ms rest before the hold starts (also in the cogwheel: "Swipe and hold") |
 | `hold_notch` | `40` | px out / in per speed step |
 | `hold_profiles` | TV: `cycle`, YouTube: `smooth`, Netflix: `step` | Per app: `cycle`, `smooth`, `step`, `hold` (YAML only) |
 
