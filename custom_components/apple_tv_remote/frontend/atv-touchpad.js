@@ -395,6 +395,7 @@ class AtvTouchpad extends HTMLElement {
   setConfig(c) {
     if (!c || !c.entity) throw new Error("entity (the Apple TV media player) is required");
     if (this._raw && this._c && stableJson(c) === stableJson(this._raw)) return;   // the dashboard handing back what the cogwheel just saved: nothing to rebuild
+    this._stopHolds();
     this._raw = JSON.parse(JSON.stringify(c)); this._saved = JSON.parse(JSON.stringify(c));
     this._merge(c); this._build();
   }
@@ -676,9 +677,17 @@ class AtvTouchpad extends HTMLElement {
     const run = () => { this._wake(); this._corners(); };   // the card moves (pop-up sliding in, scrolling): checked now and then, only reads positions, and only while the card is on screen (a closed pop-up polls nothing)
     if (typeof IntersectionObserver === "function") { this._io && this._io.disconnect(); this._io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { run(); this._poll(true, run); } else { this._poll(false); this._wakeOff(); } }); this._io.observe(this); }
     else this._poll(true, run);
-    if (!this._onHide) this._onHide = () => { if (document.visibilityState === "hidden") { this._stopHolds(); this._saveNow(); } }; document.addEventListener("visibilitychange", this._onHide); }
+    this._popupClosed = e => {
+      const hash = e.detail?.hash;
+      if (typeof hash !== "string" || !hash) return;
+      for (let n = this; n; n = n.parentNode || n.host) if (n.localName === "popup-card" && (n._config || n.config || n._c)?.hash === hash) {
+        this._stopHolds(); this._volClose(true); break;
+      }
+    };
+    window.addEventListener("popup-card-closed", this._popupClosed);
+    if (!this._onHide) this._onHide = () => { if (document.visibilityState === "hidden") { this._stopHolds(); this._volClose(true); this._saveNow(); } }; document.addEventListener("visibilitychange", this._onHide); }
   _poll(on, fn) { clearInterval(this._cornT); this._cornT = on ? setInterval(fn, 600) : 0; }
-  disconnectedCallback() { this._gearWatch(false); this._stopHolds(); this._volClose(); this._poll(false); if (this._io) { this._io.disconnect(); this._io = null; } this._wakeOff(); document.removeEventListener("visibilitychange", this._onHide); this._saveNow(); clearInterval(this._barT); this._barT = null; }
+  disconnectedCallback() { window.removeEventListener("popup-card-closed", this._popupClosed); this._gearWatch(false); this._stopHolds(); this._volClose(true); this._poll(false); if (this._io) { this._io.disconnect(); this._io = null; } this._wakeOff(); document.removeEventListener("visibilitychange", this._onHide); this._saveNow(); clearInterval(this._barT); this._barT = null; }
   async _saveDashboard() {   // write this card's options into the dashboard it is on (the card that had the options as last saved)
     if (!this._isAdmin()) { this._say("Only an administrator can change the card's settings"); return; }
     const conn = this._hass.connection, seg = (location.pathname.split("/")[1] || "").trim(), url = !seg || seg === "lovelace" ? null : seg;
@@ -823,6 +832,7 @@ class AtvTouchpad extends HTMLElement {
   _build() {
     this.classList.remove("pedit");   // a rebuild closes the settings panel: the edit-mode look (x on the tiles) goes with it
     this._stopHolds(); this._holdStops = new Set(); this._rel = null;
+    this._volClose(true); this._vp = null;
     const c = this._c;
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
     this.shadowRoot.innerHTML = `
@@ -922,26 +932,29 @@ button[hidden]{display:none !important}
     this.shadowRoot.querySelectorAll("[data-p]").forEach(b => {   // skip buttons: tap = skip skip_seconds, hold = rewind / fast forward (the arrow key held, as on the Siri Remote) until you let go
       const key = { back: "left", fwd: "right" }[b.dataset.p]; let t = null, beat = null, held = false;
       const send = down => { try { this._hass.connection.sendMessagePromise({ type: "apple_tv_remote/key", entity_id: this._c.entity, key, down }).catch(() => {}); } catch (e) {} };
-      const stop = () => { clearTimeout(t); t = null; if (held) { clearInterval(beat); send(false); b.classList.remove("on"); } };
+      const stop = () => { clearTimeout(t); t = null; if (beat != null) { clearInterval(beat); beat = null; send(false); b.classList.remove("on"); } };
       this._regHold(stop);
       if (key) {
-        b.onpointerdown = () => { held = false; clearTimeout(t); t = setTimeout(() => { held = true; this._buzz(); b.classList.add("on"); send(true); beat = setInterval(() => send(true), 1000); }, 450); };
-        b.onpointerup = b.onpointerleave = b.onpointercancel = stop;
+        b.onpointerdown = e => { if (!e.isPrimary || e.button !== 0) return; stop(); held = false; t = setTimeout(() => { held = true; this._buzz(); b.classList.add("on"); send(true); beat = setInterval(() => send(true), 1000); }, 450); };
+        b.onpointerup = b.onpointerleave = b.onpointercancel = e => { if (e.isPrimary) stop(); };
       }
       b.onclick = () => { if (held) { held = false; return; } this._buzz(); this._player(b.dataset.p); };
     });
     this.shadowRoot.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { this._buzz(); this._send(b.dataset.k); });
     // power: tap = control centre (TV key held 1 s) or wake; hold = sleep
     const pw = $("#pwr"); let pt = null, long = false;
-    pw.onpointerdown = () => { long = false; clearTimeout(pt); pt = setTimeout(() => { long = true; this._buzz(); this._power(true); }, 600); };
-    pw.onpointerup = pw.onpointerleave = pw.onpointercancel = () => clearTimeout(pt);
+    const stopPower = () => clearTimeout(pt);
+    this._regHold(stopPower);
+    pw.onpointerdown = e => { if (!e.isPrimary || e.button !== 0) return; long = false; stopPower(); pt = setTimeout(() => { long = true; this._buzz(); this._power(true); }, 600); };
+    pw.onpointerup = pw.onpointerleave = pw.onpointercancel = e => { if (e.isPrimary) stopPower(); };
     pw.onclick = () => { if (!long) { this._buzz(); this._power(false); } };
     // volume - / +: volume down held = mute (mute_hold, as the mute button); without hold to mute, held = keep stepping (volume_repeat). Never both
     ["vdown", "vup"].forEach(k => {
       const b = $(`[data-k="${k}"]`); let held = false, t = null, beat = null;
       const stop = () => { clearTimeout(t); clearInterval(beat); t = beat = null; b.classList.remove("on"); };
       this._regHold(stop);
-      b.onpointerdown = () => {
+      b.onpointerdown = e => {
+        if (!e.isPrimary || e.button !== 0) return;
         held = false; stop();
         if (k === "vdown" && this._c.mute_hold === true) t = setTimeout(() => { held = true; this._buzz(); this._mute(); }, 600);
         else if (this._c.volume_repeat !== false && this._c.mute_hold !== true) {   // hold to repeat only without hold to mute (not both)
@@ -949,7 +962,7 @@ button[hidden]{display:none !important}
           t = setTimeout(() => { held = true; b.classList.add("on"); this._buzz(); step(); beat = setInterval(step, Math.max(80, +this._c.volume_repeat_ms || 200)); }, Math.max(150, +this._c.volume_repeat_delay || 400));
         }
       };
-      b.onpointerup = b.onpointerleave = b.onpointercancel = stop;
+      b.onpointerup = b.onpointerleave = b.onpointercancel = e => { if (e.isPrimary) stop(); };
       b.onclick = () => { if (held) { held = false; return; } this._buzz(); this._send(k); };
     });
     $("#mute").onclick = () => { this._buzz(); this._mute(); };
@@ -1083,47 +1096,73 @@ button[hidden]{display:none !important}
       const el = document.createElement("div"); el.id = "vpop"; el.setAttribute("popover", "manual");
       el.innerHTML = '<div class="b"><div class="f"></div><div class="n"></div><div class="v"></div></div>'; sr.appendChild(el);
       const bar = el.querySelector(".b");
-      p = this._vp = { el, open: false, drag: false, last: 0, cur: 0, want: null, pend: null };
+      p = this._vp = { el, open: false, pointer: null, drag: false, backdrop: false, last: 0, cur: 0, want: null };
       p.draw = v => { p.cur = Math.min(1, Math.max(0, v)); el.querySelector(".f").style.height = p.cur * 100 + "%"; el.querySelector(".v").textContent = Math.round(p.cur * 100) + "%"; };
+      const send = v => p.hass.callService("media_player", "volume_set", { entity_id: p.entity, volume_level: v }).catch(() => {});
       const go = again => {   // plain throttle while moving; on release the final level goes again shortly after (a call that lands mid-change can be dropped)
-        p.pend = null; if (p.want === null) return; const v = p.want, e = this._volEnt(); p.last = Date.now();
-        this._hass.callService("media_player", "volume_set", { entity_id: e, volume_level: v }).catch(() => {});
-        if (again) setTimeout(() => this._hass.callService("media_player", "volume_set", { entity_id: e, volume_level: v }).catch(() => {}), 600); else p.want = null;
+        p.pend = null; if (!p.open || p.want === null) return;
+        const v = p.want; p.want = null; p.last = Date.now();
+        send(v);
+        if (again) p.retry = setTimeout(() => send(v), 600);
       };
       const set = (v, fin) => {
+        clearTimeout(p.retry);
         p.draw(v); p.want = Math.round(p.cur * 1000) / 1000;
-        if (fin) { clearTimeout(p.pend); p.pend = null; go(true); p.want = null; }
+        if (fin) { clearTimeout(p.pend); go(true); }
         else if (Date.now() - p.last > 260) go(); else if (!p.pend) p.pend = setTimeout(go, Math.max(20, 260 - (Date.now() - p.last)));
       };
+      p.stop = () => {
+        for (const t of [p.t, p.pend, p.retry, p.wheel]) clearTimeout(t);
+        p.pend = p.want = p.pointer = null;
+        p.drag = p.backdrop = false;
+      };
       p.arm = () => { clearTimeout(p.t); p.t = setTimeout(() => this._volClose(), 5000); };
-      let y0 = 0, p0 = 0, out = false, tick = -1;
+      let y0 = 0, p0 = 0, tick = -1;
       el.onpointerdown = ev => {
         ev.preventDefault(); ev.stopPropagation();
-        if (!ev.composedPath().includes(bar)) { out = true; return; }   // beside the bar: closes on release
-        out = false; p.drag = true; clearTimeout(p.t); y0 = ev.clientY; p0 = p.cur; try { bar.setPointerCapture(ev.pointerId); } catch (x) {}
+        if (!p.open || p.pointer !== null || !ev.isPrimary || ev.button !== 0) return;
+        p.stop();
+        p.pointer = ev.pointerId;
+        p.drag = ev.composedPath().includes(bar);
+        p.backdrop = !p.drag;
+        y0 = ev.clientY; p0 = p.cur;
+        try { (p.drag ? bar : el).setPointerCapture(ev.pointerId); } catch (x) {}
       };
-      el.onpointermove = ev => { if (!p.drag) return; ev.preventDefault(); set(p0 + (y0 - ev.clientY) / bar.getBoundingClientRect().height);
+      el.onpointermove = ev => { ev.stopPropagation(); if (!p.drag || ev.pointerId !== p.pointer) return; ev.preventDefault(); set(p0 + (y0 - ev.clientY) / bar.getBoundingClientRect().height);
         const pc = Math.round(p.cur * 100); if (pc !== tick && pc % 5 === 0) this._buzz(); tick = pc; };   // a light tick every 5 %
-      el.onpointerup = el.onpointercancel = ev => { ev.preventDefault(); ev.stopPropagation(); if (p.drag) { p.drag = false; set(p.cur, true); p.arm(); } else if (out) { out = false; this._volClose(); } else p.arm(); };
-      el.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); };
-      ["touchstart", "touchmove", "touchend"].forEach(t => el.addEventListener(t, ev => { ev.stopPropagation(); if (t !== "touchstart") ev.preventDefault(); }, { passive: false }));   // never reaches pop-up / page gestures
-      let wT;   // mouse wheel / trackpad scroll sets the volume, as in the media player card: up = louder, about 2 % per wheel notch; the final level goes 400 ms after the last scroll
+      el.onpointerup = el.onpointercancel = el.onlostpointercapture = ev => {
+        ev.stopPropagation();
+        if (ev.pointerId !== p.pointer) return;
+        if (ev.type === "pointerup") {
+          if (p.drag) set(p.cur, true);
+          p.pointer = null; p.drag = false;
+        } else p.stop();
+        p.arm();
+      };
+      // Keep the backdrop in the top layer until it has consumed the click.
+      el.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); if (p.backdrop && ev.target === el) this._volClose(); p.backdrop = false; };
+      ["touchstart", "touchmove", "touchend", "touchcancel"].forEach(t => el.addEventListener(t, ev => { ev.stopPropagation(); if (t === "touchmove" || (t === "touchend" && !p.backdrop)) ev.preventDefault(); }, { passive: false }));
+      // Mouse wheel / trackpad scroll: up = louder, about 2 % per notch; send the final level 400 ms after the last scroll.
       el.addEventListener("wheel", ev => {
-        ev.preventDefault(); ev.stopPropagation(); if (p.drag) return;
+        ev.preventDefault(); ev.stopPropagation(); if (!p.open || p.pointer !== null) return;
         const dy = ev.deltaMode === 1 ? ev.deltaY * 33 : ev.deltaMode === 2 ? ev.deltaY * 400 : ev.deltaY;
         clearTimeout(p.t); set(p.cur - (ev.webkitDirectionInvertedFromDevice ? -dy : dy) * 0.0002);   // natural scrolling (Safari tells)
-        clearTimeout(wT); wT = setTimeout(() => { set(p.cur, true); p.arm(); }, 400);
+        clearTimeout(p.wheel); p.wheel = setTimeout(() => { set(p.cur, true); p.arm(); }, 400);
       }, { passive: false });
     }
-    const s = this._hass && this._hass.states[this._volEnt()];
+    p.hass = this._hass; p.entity = this._volEnt();
+    const s = p.hass?.states[p.entity];
     p.el.querySelector(".n").textContent = (s && s.attributes.friendly_name) || this._volEnt();
     p.draw(this._volLevel() || 0); clearTimeout(p.hideT);
     try { if (!p.el.matches(":popover-open")) p.el.showPopover(); } catch (x) {}
-    p.el.style.opacity = "1"; p.open = true; p.arm();
+    p.el.style.opacity = "1"; p.el.style.pointerEvents = ""; p.open = true; p.arm();
   }
-  _volClose() {
-    const p = this._vp; if (!p || !p.open) return; p.open = false; p.drag = false; clearTimeout(p.t); p.el.style.opacity = "0";
-    p.hideT = setTimeout(() => { try { if (!p.open && p.el.matches(":popover-open")) p.el.hidePopover(); } catch (x) {} }, 400);   // fades out, then leaves the top layer
+  _volClose(immediate = false) {
+    const p = this._vp; if (!p || (!p.open && !immediate)) return;
+    p.open = false; p.stop(); clearTimeout(p.hideT);
+    p.el.style.opacity = "0"; p.el.style.pointerEvents = "none";
+    const hide = () => { try { if (p.el.matches(":popover-open")) p.el.hidePopover(); } catch (x) {} };
+    if (immediate) hide(); else p.hideT = setTimeout(hide, 400);
   }
   _vsOn() { return this._c.volume !== false && this._sliderOn() && this._volLevel() !== null; }   // the slider button is what shows now (setting on and the player reports a level)
   _sliderOn() { const v = this._c.volume_slider; return v === undefined || v === null ? !!this._volOwn() : v !== false; }   // default: on with a volume player of its own
@@ -1483,6 +1522,7 @@ button[hidden]{display:none !important}
     const endHold = () => { clearTimeout(holdT); holdT = null; if (!held) return false; clearInterval(beat); clearTimeout(stepT); clearTimeout(upT); if (keyDown) holdKey(held, false); held = null; return true; };
     const flash = () => { el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 90); };
     el.addEventListener("pointerdown", e => {
+      if (id !== null || !e.isPrimary || e.button !== 0) return;
       if (e.target.closest && (e.target.closest(".tg") || e.target.closest("#prefs"))) return;
       id = e.pointerId; x0 = sx = lx = e.clientX; y0 = sy = ly = e.clientY; t0 = Date.now(); moved = 0; ls = 0; sv = 0; cg = null; circ = this._circleOn() ? { x: sx, y: sy, zone: this._onRing(el, sx, sy) } : null; endHold();
       clearTimeout(ringT); ringT = circ && circ.zone ? setTimeout(() => { ringT = null; if (id !== null && !cg && !held) { clearTimeout(holdT); holdT = null; cg = this._ringStart(el, lx, ly); } }, Number(this._c.ring_hold) > 0 ? Number(this._c.ring_hold) : 350) : null;   // held still on (or very near) the drawn ring: the jog ring; a hold elsewhere on the pad does not start it (owner 2026-12-10)
@@ -1548,7 +1588,8 @@ button[hidden]{display:none !important}
       this._buzz(); flash(); this._send("ok");   // a tap anywhere = select (navigate by swiping)
     });
     const cancelAll = () => { endHold(); clearTimeout(ringT); ringT = null; el.classList.remove("armed", "scrub"); if (cg) { this._circleSend(cg, "release"); cg = null; } id = null; };
-    el.addEventListener("pointercancel", cancelAll); this._regHold(cancelAll);
+    for (const type of ["pointercancel", "lostpointercapture"]) el.addEventListener(type, e => { if (e.pointerId === id) cancelAll(); });
+    this._regHold(cancelAll);
     // A pop-up around the card must not react to swipes on the pad: custom_components/tv_touchpad (swipe down to close, side swipes) skips gestures that
     // start on an element flagged __ptzOn, and the touch/pointer events stay on the pad for handlers further up. Harmless without that component.
     el.__ptzOn = true;
